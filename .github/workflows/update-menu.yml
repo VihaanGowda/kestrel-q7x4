@@ -5,9 +5,14 @@ on:
     - cron: "17 11 * * *"   # about 3:17 AM Pacific (4:17 during daylight time)
     - cron: "17 18 * * *"   # about 10:17 AM Pacific, picks up same-day changes
   workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ["app/**", "scripts/**", ".github/workflows/**"]
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 concurrency:
   group: update-menu
@@ -23,8 +28,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Download today's Berkeley Dining menus
+        # If the download fails, keep the last menu and still rebuild the site.
+        continue-on-error: true
         run: python scripts/update_menu.py menu.json
-      - name: Build the app with the new menu inside
+      - name: Build the app with the menu inside
         run: python scripts/build_app.py
       - name: Commit the new menu
         run: |
@@ -37,3 +44,16 @@ jobs:
             git commit -m "Menu update $(date -u +%Y-%m-%dT%H:%MZ)"
             git push
           fi
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

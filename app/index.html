@@ -10,6 +10,9 @@
 <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>Bear Macros</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23003262'/%3E%3Ccircle cx='32' cy='38' r='13' fill='%23FDB515'/%3E%3Ccircle cx='17' cy='22' r='6' fill='%23FDB515'/%3E%3Ccircle cx='28' cy='15' r='6' fill='%23FDB515'/%3E%3Ccircle cx='40' cy='15' r='6' fill='%23FDB515'/%3E%3Ccircle cx='51' cy='22' r='6' fill='%23FDB515'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -160,6 +163,10 @@ h1{margin:2px 0 0;font-size:32px;line-height:1.1;font-weight:700;letter-spacing:
 .mealtabs button{flex:1;min-height:38px;border-radius:7px;font-size:13px;font-weight:600;color:var(--ink2);line-height:1.15;padding:3px 2px}
 .mealtabs button small{display:block;font-size:11px;font-weight:500;color:var(--ink3)}
 .mealtabs button[aria-pressed="true"]{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.cam{position:relative;border-radius:16px;overflow:hidden;background:#000;aspect-ratio:3/4;max-height:58vh;margin:4px auto 12px}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.cam .reticle{position:absolute;left:8%;right:8%;top:36%;height:28%;border:3px solid var(--gold);border-radius:12px;box-shadow:0 0 0 2000px rgba(0,0,0,.28)}
+.cam .camnote{position:absolute;left:0;right:0;bottom:12px;text-align:center;color:#fff;font-size:14px;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,.6)}
 .scanbox{text-align:center;padding:14px 4px 4px}
 .scanbox .thumb{width:96px;height:96px;border-radius:12px;margin:0 auto 12px;display:block}
 .code{font-variant-numeric:tabular-nums;font-size:24px;font-weight:700;letter-spacing:.06em;margin:4px 0}
@@ -352,9 +359,25 @@ textarea.ask{width:100%;min-height:96px;border:0;border-radius:12px;background:v
       <div class="hint" id="syncHint" style="margin:8px 0 0"></div>
     </div>
 
+    <div id="aiSection" hidden>
+      <div class="group-title">Ask Claude (optional)</div>
+      <div class="card" id="aiCard"></div>
+    </div>
+
+    <div id="backupSection" hidden>
+      <div class="group-title">Back up your log</div>
+      <div class="card">
+        <div class="small muted" style="line-height:1.5;margin-bottom:10px">Your log lives in this app on your phone. Save a backup file now and then (to Files or iCloud Drive) so you can restore it if you ever reinstall.</div>
+        <div style="display:flex;gap:10px">
+          <button class="secondary" style="margin:0" data-act="exportLog">Save a backup</button>
+          <button class="secondary" style="margin:0" data-act="importLog">Restore a backup</button>
+        </div>
+      </div>
+    </div>
+
     <div class="group-title">On your iPhone</div>
     <div class="card">
-      <ol class="steps">
+      <ol class="steps" id="installSteps">
         <li>Open this page's link in <b>Safari</b>.</li>
         <li>Tap the <b>Share</b> button, then <b>Add to Home Screen</b>.</li>
         <li>Open it from the new icon and sign in to Claude once, so your log syncs.</li>
@@ -396,6 +419,7 @@ textarea.ask{width:100%;min-height:96px;border:0;border-radius:12px;background:v
 <input type="file" id="photoInput" accept="image/*" hidden>
 <input type="file" id="scanInput" accept="image/*" capture="environment" hidden>
 <input type="file" id="labelInput" accept="image/*" hidden>
+<input type="file" id="importInput" accept="application/json,.json" hidden>
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastBtn" hidden>Undo</button></div>
 <script type="application/json" id="menu-data">null</script>
 
@@ -711,9 +735,74 @@ async function initCloud(){
    Claude estimate (sample)
    ===================================================================== */
 const ai = { fn: null, images: false, ctl: null };
+// Hosted inside Claude (artifact) or on its own (GitHub Pages / home-screen web app)?
+const IN_CLAUDE = !!(window.claude && typeof window.claude.use === 'function');
+const KEY_LS = 'bearmacros.apikey';
+function getApiKey(){ try { return localStorage.getItem(KEY_LS) || ''; } catch (e) { return ''; } }
+
+// Outside Claude, "Ask Claude" calls the Anthropic API with the user's own key, stored only on this device.
+function parseLooseJson(t){
+  try { return JSON.parse(t); } catch (e) {}
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(t);
+  if (fence) { try { return JSON.parse(fence[1]); } catch (e) {} }
+  const a = t.search(/[\[{]/), b = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
+  if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch (e) {} }
+  return undefined;
+}
+async function imageBlock(blob){
+  const { img, url } = await fileToImage(blob);
+  try {
+    const sc = Math.min(1, 1568 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * sc); c.height = Math.round(img.naturalHeight * sc);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: c.toDataURL('image/jpeg', 0.85).split(',')[1] } };
+  } finally { URL.revokeObjectURL(url); }
+}
+function makeApiSampler(key){
+  const call = async (prompt, opts = {}) => {
+    const imgs = opts.images ? [].concat(opts.images) : [];
+    const content = [];
+    try { for (const b of imgs) content.push(await imageBlock(b)); } catch (e) { throw { code: 'image_rejected', message: 'image' }; }
+    content.push({ type: 'text', text: String(prompt) });
+    const model = opts.modelTier === 'quick' && !imgs.length ? 'claude-haiku-5-5' : 'claude-sonnet-5-5';
+    let r;
+    try {
+      r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST', signal: opts.signal,
+        headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+        body: JSON.stringify({ model, max_tokens: 1500, messages: [{ role: 'user', content }] })
+      });
+    } catch (e) { throw { code: e && e.name === 'AbortError' ? 'cancelled' : 'upstream_error', message: String(e) }; }
+    if (!r.ok) {
+      let msg = ''; try { const j = await r.json(); msg = (j && j.error && j.error.message) || ''; } catch (e) {}
+      throw { code: r.status === 401 || r.status === 403 ? 'bad_key' : r.status === 429 ? 'rate_limited' : r.status === 529 ? 'upstream_error' : r.status === 400 ? 'bad_request' : 'upstream_error', message: msg || 'HTTP ' + r.status };
+    }
+    const j = await r.json();
+    const text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+    if (!text.trim()) throw { code: 'empty_completion', message: 'empty' };
+    return { text, truncated: j.stop_reason === 'max_tokens' };
+  };
+  const fn = (prompt, opts) => call(prompt, opts);
+  fn.json = async (prompt, opts) => {
+    const { text } = await call(prompt + '\n\nReply with the JSON only, no other text.', opts);
+    const v = parseLooseJson(text);
+    if (v === undefined) throw { code: 'invalid_json', message: 'no JSON', text };
+    return v;
+  };
+  fn.limits = async () => ({ maxPromptBytes: 200000, images: { maxCount: 4, maxInputBytes: 2e7, mediaTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'] } });
+  return fn;
+}
+function setupApiAI(){
+  const key = getApiKey();
+  ai.fn = key ? makeApiSampler(key) : null;
+  ai.images = !!key;
+  if (sheetState && sheetState.view === 'add') renderSheet();
+}
+
 async function initAI(){
   const C = window.claude;
-  if (!C || typeof C.use !== 'function') return;
+  if (!IN_CLAUDE) { setupApiAI(); return; }
   try {
     const s = await C.use('sample');
     if (!s) return;
@@ -884,6 +973,63 @@ async function decodeBarcode(file){
     return null;
   } finally { URL.revokeObjectURL(url); }
 }
+// Live camera scanning (works when the page is its own app; inside Claude the camera is blocked, so photos are used).
+const live = { stream: null, timer: null, busy: false };
+const canLiveScan = () => !IN_CLAUDE && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+function stopLive(){
+  if (live.timer) { clearTimeout(live.timer); live.timer = null; }
+  if (live.stream) { live.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); live.stream = null; }
+}
+async function startLive(st){
+  stopLive();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  } catch (e) {
+    if (sheetState !== st) return;
+    st.camError = e && e.name === 'NotAllowedError'
+      ? 'Camera access is off for Bear Macros. Allow it in Settings, or take a photo instead.'
+      : 'The camera couldn\'t start. Take a photo instead.';
+    renderSheet(); return;
+  }
+  if (sheetState !== st) { stream.getTracks().forEach(t => t.stop()); return; }
+  live.stream = stream;
+  const v = $('#camVideo'); if (!v) { stopLive(); return; }
+  v.srcObject = stream;
+  try { await v.play(); } catch (e) {}
+  let ZX;
+  try { ZX = await loadZX(); } catch (e) { if (sheetState === st) { st.camError = 'The barcode reader couldn\'t load. Check your connection.'; renderSheet(); } return; }
+  const hints = new Map();
+  hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.EAN_8, ZX.BarcodeFormat.UPC_A, ZX.BarcodeFormat.UPC_E]);
+  const reader = new ZX.MultiFormatReader(); reader.setHints(hints);
+  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let frames = 0;
+  const tickScan = () => {
+    if (sheetState !== st || !live.stream) return;
+    const W = v.videoWidth, H = v.videoHeight;
+    if (W && H) {
+      frames++;
+      // Middle band of the frame, where the on-screen guide is; every 4th frame try harder on the whole frame.
+      const full = frames % 4 === 0;
+      const sx = full ? 0 : W * 0.04, sy = full ? 0 : H * 0.28, sw = full ? W : W * 0.92, sh = full ? H : H * 0.44;
+      const sc = Math.min(1, 1280 / sw);
+      canvas.width = Math.round(sw * sc); canvas.height = Math.round(sh * sc);
+      ctx.drawImage(v, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+      try {
+        const text = reader.decode(new ZX.BinaryBitmap(new ZX.HybridBinarizer(new ZX.HTMLCanvasElementLuminanceSource(canvas))), hints).getText();
+        if (text) {
+          stopLive();
+          sheetState = { view: 'scan', meal: st.meal, phase: 'reading' };
+          gotCode(sheetState, normCode(text));
+          return;
+        }
+      } catch (e) {}
+    }
+    live.timer = setTimeout(tickScan, 180);
+  };
+  tickScan();
+}
+
 function normCode(raw){ const d = String(raw || '').replace(/\D/g, ''); return d.length === 12 ? '0' + d : d; }
 function codeLooksValid(code){
   if (code.length === 8) return true;   // EAN-8 or UPC-E
@@ -1049,6 +1195,18 @@ function renderGoals(){
         <div class="f-meta">${esc(f.serving)} · ${fmt(f.cal)} kcal · P ${fmt(f.p)} · C ${fmt(f.c)} · F ${fmt(f.f)}${f.barcode ? ' · barcode ' + esc(prettyCode(f.barcode)) : ''}</div></div>
         <button class="x" data-delfood="${esc(f.id)}">Remove</button></div>`).join('')
     : `<div class="muted small">Foods you enter by hand or get from Claude can be saved here for one-tap logging.</div>`;
+  if (!IN_CLAUDE) {
+    $('#backupSection').hidden = false;
+    $('#aiSection').hidden = false;
+    $('#installSteps').innerHTML = `<li>Open this page in <b>Safari</b>.</li><li>Tap the <b>Share</b> button (square with an up arrow) at the bottom, then <b>Add to Home Screen</b>.</li><li>Tap <b>Add</b>, then open Bear Macros from its new icon.</li>`;
+    const hasKey = !!getApiKey();
+    $('#aiCard').innerHTML = hasKey
+      ? `<div class="status ok"><i></i><span>Ask Claude is on</span></div>
+         <div class="hint" style="margin:8px 0 10px">Uses your Anthropic API key, saved only on this phone. Each estimate is billed to that key by Anthropic, separately from any Claude plan.</div>
+         <button class="danger" style="margin:0" data-act="removeKey">Remove API key</button>`
+      : `<div class="small muted" style="line-height:1.5">Paste an Anthropic API key to turn on <b>Ask Claude</b> (describe or photograph a meal) and nutrition-label reading for barcodes. The key is saved only on this phone. Anthropic bills each estimate to the key, separately from any Claude plan. You can create one in the Claude Console.</div>
+         <div class="codeform"><input id="keyInput" type="password" autocomplete="off" placeholder="sk-ant-…"><button data-act="saveKey">Save</button></div>`;
+  }
   renderSync();
 }
 function renderSync(){
@@ -1061,6 +1219,7 @@ function renderSync(){
     local:      ['warn', 'Saved on this device only', 'Open this page from its claude.ai link while signed in to sync your log across devices.'],
     error:      ['warn', 'Sync hit a problem', 'Your log is still saved on this device. Reopen the page to try syncing again.']
   };
+  if (!IN_CLAUDE) map.local = ['ok', 'Saved on this phone', 'Your log stays in this app on your phone. Save a backup now and then (below).'];
   const [cls, txt, hint] = map[cloud.status] || map.starting;
   el.className = 'status ' + cls;
   el.querySelector('span').textContent = txt;
@@ -1100,6 +1259,7 @@ function openSheet(st){
 function pushSheet(st){ sheetStack.push(sheetState); sheetState = st; renderSheet(); $('#sheetBody').scrollTop = 0; }
 function backSheet(){ if (sheetStack.length) { sheetState = sheetStack.pop(); renderSheet(); } else closeSheet(); }
 function closeSheet(){
+  stopLive();
   if (ai.ctl) { try { ai.ctl.abort(); } catch (e) {} ai.ctl = null; }
   const sh = $('#sheet'), bd = $('#backdrop');
   sh.classList.remove('show'); bd.classList.remove('show');
@@ -1233,6 +1393,19 @@ function renderAddList(){
 
 function renderSheet(){
   const st = sheetState; if (!st) return;
+  if (st.view !== 'live') stopLive();
+  if (st.view === 'live') {
+    $('#sheetHead').innerHTML = `<button class="l" data-act="back">‹ Back</button><h2>Scan barcode</h2><span></span>`;
+    $('#sheetBody').innerHTML = st.camError
+      ? `<div class="scanbox"><h3 style="margin:0 0 8px">Camera unavailable</h3><div class="hint">${esc(st.camError)}</div>
+          <button class="primary" data-act="scanPhoto">Take a photo instead</button></div>`
+      : `<div class="cam"><video id="camVideo" playsinline muted autoplay></video><div class="reticle"></div><div class="camnote">Line the barcode up inside the box</div></div>
+         <button class="secondary" data-act="scanPhoto">Take a photo instead</button>
+         <div class="codeform"><input id="codeInput" type="text" inputmode="numeric" autocomplete="off" placeholder="Or type the barcode number"><button data-act="lookupCode">Look up</button></div>
+         ${st.error ? `<div class="err">${esc(st.error)}</div>` : ''}`;
+    if (!st.camError) startLive(st);
+    return;
+  }
   const head = $('#sheetHead'), body = $('#sheetBody');
   const backLbl = sheetStack.length ? '‹ Back' : 'Close';
 
@@ -1430,16 +1603,8 @@ Reply with only JSON in this shape:
     if (!items.length) st.error = 'Claude didn\'t return any foods. Try describing it a little differently.';
   } catch (e) {
     if (sheetState !== st) return;
-    const code = e && e.code;
-    if (code === 'cancelled') st.error = '';
-    else if (code === 'not_granted' || code === 'sampling_disabled' || code === 'capability_disabled' || code === 'not_declared') { st.error = 'Claude isn\'t available on this page right now. Use Enter manually instead.'; }
-    else if (code === 'rate_limited') st.error = 'Too many requests just now. Try again in a minute.';
-    else if (code === 'image_rejected') st.error = 'That photo couldn\'t be used. Try a different one.';
-    else if (code === 'images_unavailable') { ai.images = false; st.image = null; st.error = 'Photos aren\'t available here; describe the food instead.'; }
-    else if (code === 'session_expired') st.error = 'Your Claude session expired. Sign in again and retry.';
-    else if (code === 'invalid_json' || code === 'empty_completion') st.error = 'Couldn\'t read Claude\'s answer. Tap Estimate again.';
-    else if (code === 'refused') st.error = 'Claude couldn\'t help with that one. Try rewording it.';
-    else st.error = 'Something went wrong. Tap Estimate again.';
+    if (e && e.code === 'images_unavailable') st.image = null;
+    st.error = aiErrText(e);
   } finally {
     if (ai.ctl === ctl) ai.ctl = null;
     if (sheetState === st) { st.busy = false; renderSheet(); }
@@ -1456,6 +1621,8 @@ function aiErrText(e){
   if (code === 'session_expired') return 'Your Claude session expired. Sign in again and retry.';
   if (code === 'invalid_json' || code === 'empty_completion') return 'Couldn\'t read Claude\'s answer. Try again.';
   if (code === 'refused') return 'Claude couldn\'t help with that one.';
+  if (code === 'bad_key') return 'Your Anthropic API key was rejected. Check it on the Goals tab.';
+  if (code === 'bad_request') return 'Claude couldn\'t process that request' + (e.message ? ': ' + String(e.message).slice(0, 120) : '.');
   return 'Something went wrong. Try again.';
 }
 async function runScan(st){
@@ -1519,6 +1686,35 @@ async function runLabel(st, file){
   renderSheet();
 }
 
+function exportLog(){
+  const data = JSON.stringify({ app: 'bear-macros', exported: new Date().toISOString(), days: state.days, profile: state.profile });
+  const url = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `bear-macros-backup-${todayStr()}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+async function importLog(file){
+  try {
+    const j = JSON.parse(await file.text());
+    if (!j || typeof j !== 'object' || !j.days || typeof j.days !== 'object') throw new Error('not a backup');
+    let n = 0;
+    for (const date of Object.keys(j.days)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const incoming = sanitizeDay(j.days[date]), local = state.days[date];
+      if (!local || incoming.updatedAt > (local.updatedAt || 0)) { state.days[date] = incoming; n++; persist(docIdForDate(date)); }
+    }
+    if (j.profile) {
+      const p = sanitizeProfile(j.profile);
+      const have = new Set(state.profile.myFoods.map(f => (f.name + '|' + f.serving).toLowerCase()));
+      for (const f of p.myFoods) if (!have.has((f.name + '|' + f.serving).toLowerCase())) state.profile.myFoods.push(f);
+      if (p.updatedAt > (state.profile.updatedAt || 0)) state.profile.goals = p.goals;
+      state.profile.updatedAt = Date.now(); persist('profile');
+    }
+    renderAll(); toast(`Backup restored (${n} day${n === 1 ? '' : 's'} updated)`);
+  } catch (e) { toast('That file isn\'t a Bear Macros backup'); }
+}
+
 function toast(msg, undoFn){
   const t = $('#toast');
   $('#toastMsg').textContent = msg;
@@ -1553,6 +1749,18 @@ document.addEventListener('click', ev => {
     state.profile.myFoods = state.profile.myFoods.filter(f => f.id !== ds.delfood);
     state.profile.updatedAt = Date.now(); persist('profile'); renderGoals(); return;
   }
+  if (ds.act === 'saveKey') {
+    const k = ($('#keyInput') ? $('#keyInput').value : '').trim();
+    if (!/^sk-ant-[A-Za-z0-9_\-]{20,}$/.test(k)) { toast('That doesn\'t look like an Anthropic API key (it starts with sk-ant-)'); return; }
+    try { localStorage.setItem(KEY_LS, k); } catch (e) { toast('Couldn\'t save the key on this phone'); return; }
+    setupApiAI(); renderGoals(); toast('Ask Claude is on'); return;
+  }
+  if (ds.act === 'removeKey') {
+    try { localStorage.removeItem(KEY_LS); } catch (e) {}
+    setupApiAI(); renderGoals(); toast('API key removed'); return;
+  }
+  if (ds.act === 'exportLog') { exportLog(); return; }
+  if (ds.act === 'importLog') { const inp = $('#importInput'); inp.value = ''; inp.click(); return; }
 
   // ---- sheet ----
   const st = sheetState; if (!st) return;
@@ -1576,11 +1784,13 @@ document.addEventListener('click', ev => {
     if (lm) { st.meal = lm; $('#addMeal').innerHTML = mealPicker(st.meal); }
     renderAddList(); return;
   }
-  if (ds.act === 'scan' || ds.act === 'scanAgain') { const inp = $('#scanInput'); inp.value = ''; inp.click(); return; }
+  if (ds.act === 'scan' && canLiveScan()) { pushSheet({ view: 'live', meal: st.meal }); return; }
+  if (ds.act === 'scan' || ds.act === 'scanAgain' || ds.act === 'scanPhoto') { const inp = $('#scanInput'); inp.value = ''; inp.click(); return; }
   if (ds.act === 'aiCode') { runAiCode(st); return; }
   if (ds.act === 'lookupCode') {
     const code = normCode($('#codeInput') ? $('#codeInput').value : '');
     if (!codeLooksValid(code)) { st.error = 'That doesn\'t look like a complete barcode number (usually 12 or 13 digits).'; renderSheet(); return; }
+    if (st.view === 'live') { stopLive(); sheetState = { view: 'scan', meal: st.meal, phase: 'reading' }; gotCode(sheetState, code); return; }
     gotCode(st, code); return;
   }
   if (ds.act === 'labelPhoto') { const inp = $('#labelInput'); inp.value = ''; inp.click(); return; }
@@ -1668,7 +1878,16 @@ document.addEventListener('change', ev => {
     } else if (st.view === 'add') {
       pushSheet({ view: 'scan', meal: st.meal, phase: 'reading', image: file });
       runScan(sheetState);
+    } else if (st.view === 'live') {
+      stopLive();
+      sheetState = { view: 'scan', meal: st.meal, phase: 'reading', image: file };
+      renderSheet(); runScan(sheetState);
     }
+    return;
+  }
+  if (t.id === 'importInput') {
+    const file = t.files && t.files[0];
+    if (file) importLog(file);
     return;
   }
   if (t.id === 'labelInput') {
@@ -1711,9 +1930,11 @@ function captureAsk(){
 $('#backdrop').addEventListener('click', closeSheet);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheetState) backSheet(); });
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') stopLive();
   if (document.visibilityState === 'visible') {
     if (ui.followToday && ui.date !== todayStr()) ui.date = todayStr();
     renderAll();
+    if (sheetState && sheetState.view === 'live' && !live.stream) renderSheet();
     if (Date.now() - (menu.checkedAt || 0) > 30 * 60 * 1000) refreshMenu(false);
   }
 });
