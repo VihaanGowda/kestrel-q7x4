@@ -7,7 +7,7 @@ Berkeley Dining publishes one XML file per location per day at
   https://dining.berkeley.edu/wp-content/uploads/menus-exportimport/<Location>_<YYYYMMDD>.xml
 Each file lists every dish for each meal period with its serving size and a
 pipe-separated nutrient row. This script finds the locations named on the
-/menus/ page, downloads yesterday through five days ahead, and writes one
+/menus/ page, downloads yesterday through three days ahead, and writes one
 compact JSON file.
 
 Usage: python scripts/update_menu.py [output_path]   (default: menu.json)
@@ -32,7 +32,7 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (bear-macros-menu; personal nutrition trac
 KNOWN_LOCATIONS = ["Crossroads", "Cafe3", "ClarkKerr", "Foothill"]
 DINING_COMMONS_ORDER = ["Crossroads", "Café 3", "Cafe 3", "Clark Kerr", "Clark Kerr Campus", "Foothill"]
 TZ = ZoneInfo("America/Los_Angeles")
-DAYS_BACK, DAYS_AHEAD = 1, 5
+DAYS_BACK, DAYS_AHEAD = 1, 3
 MAX_KCAL = 2500          # one serving above this is a whole-batch data entry, not a portion
 MAX_NAME_LEN = 70        # longer "names" are location blurbs, not dishes
 MAX_SERVING_OZ = 40      # a "serving" this big is a whole batch
