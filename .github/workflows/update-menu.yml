@@ -1,0 +1,37 @@
+name: Update dining menu
+
+on:
+  schedule:
+    - cron: "17 11 * * *"   # about 3:17 AM Pacific (4:17 during daylight time)
+    - cron: "17 18 * * *"   # about 10:17 AM Pacific, picks up same-day changes
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-menu
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download today's Berkeley Dining menus
+        run: python scripts/update_menu.py menu.json
+      - name: Commit the new menu
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add menu.json
+          if git diff --cached --quiet; then
+            echo "No change."
+          else
+            git commit -m "Menu update $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
