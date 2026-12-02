@@ -82,6 +82,13 @@ h1{margin:2px 0 0;font-size:32px;line-height:1.1;font-weight:700;letter-spacing:
 
 /* summary */
 .hero{display:flex;align-items:baseline;gap:6px}
+.quickbtn{margin-left:auto;align-self:center;height:34px;padding:0 13px;border-radius:17px;background:var(--fill);color:var(--accent);font-weight:600;font-size:14px;white-space:nowrap}
+.actions.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.quickgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.quickgrid label{background:var(--card);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;font-size:13px;font-weight:600;color:var(--ink2)}
+.quickgrid label span{display:flex;align-items:center;gap:6px}
+.quickgrid input{border:0;background:transparent;outline:none;font-size:26px;font-weight:700;width:100%;padding:2px 0;font-variant-numeric:tabular-nums}
+.quickgrid small{font-weight:500;color:var(--ink3)}
 .hero-num{font-size:52px;font-weight:700;letter-spacing:-.03em;line-height:1}
 .hero-unit{font-size:17px;color:var(--ink2);font-weight:600}
 .hero-sub{margin:6px 0 10px;color:var(--ink2);font-size:15px}
@@ -303,7 +310,7 @@ textarea.ask{width:100%;min-height:96px;border:0;border-radius:12px;background:v
     </div>
 
     <div class="card" id="summary">
-      <div class="hero"><span class="hero-num" id="calNum">0</span><span class="hero-unit">kcal</span></div>
+      <div class="hero"><span class="hero-num" id="calNum">0</span><span class="hero-unit">kcal</span><button class="quickbtn" id="quickAdd" aria-label="Quick add calories and macros">+ Quick add</button></div>
       <div class="hero-sub" id="calSub"></div>
       <div class="meter cal" role="progressbar" aria-label="Calories" id="calMeter"><span></span></div>
       <div class="macros" id="macros"></div>
@@ -393,7 +400,7 @@ textarea.ask{width:100%;min-height:96px;border:0;border-radius:12px;background:v
       For today's exact menu, tap a dish on <a href="https://dining.berkeley.edu/menus/" target="_blank" rel="noopener" style="color:var(--accent)">dining.berkeley.edu/menus</a> and enter or photograph its numbers.
       A few Cal Dining listings have obvious gaps (one grilled chicken breast is listed at 15 kcal), so sanity-check anything that looks off.
       Chipotle, Panda Express and Sweetgreen figures come from each chain's published nutrition guide.
-      The Dining hall menu is Berkeley Dining's own daily menu data, downloaded every morning; items tagged “check” have numbers that don't add up at the source.
+      The Dining hall menu is Berkeley Dining's own daily menu data, downloaded every morning; items tagged “check” have numbers that don't add up at the source, and “corrected” dishes had the meat left out of Berkeley's numbers, so the app adds it back from the ingredient list (USDA values).
     </div>
   </section>
 </div>
@@ -611,7 +618,7 @@ let state = { days: {}, profile: { goals: { ...DEFAULT_GOALS }, myFoods: [], upd
 function sanitizeEntry(e){
   return { id: String(e.id || newId()), name: String(e.name || 'Food').slice(0, 120), place: String(e.place || '').slice(0, 60),
     serving: String(e.serving || '').slice(0, 60), cal: num(e.cal), p: num(e.p), c: num(e.c), f: num(e.f),
-    qty: num(e.qty) || 1, meal: MEAL_NAME[e.meal] ? e.meal : 'snack', ts: num(e.ts) || Date.now(), official: !!e.official };
+    qty: num(e.qty) || 1, meal: MEAL_NAME[e.meal] ? e.meal : 'snack', ts: num(e.ts) || Date.now(), official: !!e.official, quick: !!e.quick };
 }
 function sanitizeFood(x){
   const out = { id: String(x.id || ('my' + newId())), name: String(x.name || 'Food').slice(0,120), place: String(x.place || 'My foods').slice(0,60),
@@ -883,6 +890,7 @@ function menuFood(it, loc, meal){
   const f = { name: String(a[0] || 'Food').slice(0, 120), place: String(loc || 'Berkeley Dining').slice(0, 60), serving: String(a[2] || '1 serving').slice(0, 60),
     cal: num(a[3]), p: num(a[4]), c: num(a[5]), f: num(a[6]), official: true, station: String(a[1] || '').slice(0, 60), flags: String(a[7] || ''), meal: String(meal || '') };
   f.nodata = !f.cal && !f.p && !f.c && !f.f;
+  f.note = String(a[8] || '').slice(0, 400);
   return f;
 }
 function menuFoods(date){
@@ -1079,7 +1087,7 @@ function renderToday(){
     const mt = totals(list);
     const rows = list.map(e => `<li><button class="entry" data-entry="${esc(e.id)}">
         <div class="e-main"><div class="e-name">${esc(e.name)}</div>
-          <div class="e-meta">${esc([e.place, e.serving].filter(Boolean).join(' · '))}${e.qty !== 1 ? ' × ' + esc(qtyLabel(e.qty)) : ''}</div></div>
+          <div class="e-meta">${e.quick ? (e.name === 'Quick add' ? 'Entered by hand' : 'Quick add') : esc([e.place, e.serving].filter(Boolean).join(' · '))}${e.qty !== 1 ? ' × ' + esc(qtyLabel(e.qty)) : ''}</div></div>
         <div class="e-right"><div class="e-cal">${fmt(e.cal*e.qty)}</div>
           <div class="e-mac">P ${fmt(e.p*e.qty)} · C ${fmt(e.c*e.qty)} · F ${fmt(e.f*e.qty)}</div></div>
       </button></li>`).join('');
@@ -1275,6 +1283,7 @@ function mealPicker(cur){
 function foodTags(f){
   if (f.official === false) return '<span class="est">est.</span>';
   if (f.nodata) return '<span class="est">no data</span>';
+  if (f.flags && f.flags.split(',').includes('C')) return '<span class="est">corrected</span>';
   if (f.flags && f.flags.split(',').includes('?')) return '<span class="est">check</span>';
   return '';
 }
@@ -1292,6 +1301,7 @@ function recents(){
   for (const d of dates) {
     const es = state.days[d].entries.slice().sort((a, b) => b.ts - a.ts);
     for (const e of es) {
+      if (e.quick) continue;
       const k = (e.name + '|' + e.place).toLowerCase();
       if (seen.has(k)) continue; seen.add(k);
       out.push({ id: 'r' + out.length, name: e.name, place: e.place, serving: e.serving, cal: e.cal, p: e.p, c: e.c, f: e.f, official: e.official });
@@ -1420,7 +1430,8 @@ function renderSheet(){
         <div class="actions" id="addActions">
           <button class="act" data-act="ask" id="askBtn"><span class="ic ai">✦</span>Ask Claude</button>
           <button class="act" data-act="scan"><span class="ic bc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6v12M7 6v12M10.5 6v12M14 6v12M16.5 6v12M20 6v12"/></svg></span>Scan barcode</button>
-          <button class="act" data-act="manual"><span class="ic pen">✎</span>Enter manually</button>
+          <button class="act" data-act="quick"><span class="ic pen">±</span>Quick add</button>
+          <button class="act" data-act="manual"><span class="ic pen">✎</span>New food</button>
         </div>
         <div class="chips" id="addChips"></div>
         <div id="addResults"></div>`;
@@ -1430,7 +1441,7 @@ function renderSheet(){
     }
     $('#addMeal').innerHTML = mealPicker(st.meal);
     $('#askBtn').hidden = !ai.fn;
-    $('#addActions').classList.toggle('two', !ai.fn);
+    $('#addActions').classList.toggle('four', !!ai.fn);
     $('#addChips').innerHTML = FILTERS.map(([k, l]) => `<button class="chip" data-filter="${k}" aria-pressed="${k === st.filter}">${l}</button>`).join('');
     renderAddList();
     return;
@@ -1443,6 +1454,7 @@ function renderSheet(){
       <div class="qtyhead"><div class="nm">${esc(f.name)}</div>
         <div class="mt">${esc([f.place, f.station, f.serving].filter(Boolean).join(' · '))}${foodTags(f)}</div></div>
       ${f.nodata ? `<div class="hint" style="text-align:center">Berkeley Dining lists no nutrition for this item.</div>`
+        : f.note ? `<div class="hint" style="text-align:center">${esc(f.note)}</div>`
         : (f.flags && f.flags.split(',').includes('?')) ? `<div class="hint" style="text-align:center">These listed numbers don't add up, so Berkeley Dining probably made an entry error. Double-check before relying on them.</div>` : ''}
       <div class="stepper"><button data-act="dec" aria-label="Less">−</button>
         <div><input id="qtyInput" type="text" inputmode="decimal" value="${esc(String(st.qty))}" aria-label="Servings"><div class="unit">servings</div></div>
@@ -1456,6 +1468,22 @@ function renderSheet(){
     const inp = $('#qtyInput');
     inp.addEventListener('input', () => { const v = parseFloat(inp.value.replace(',', '.')); sheetState.qty = v > 0 ? v : 0; updateQtyPreview(); });
     updateQtyPreview();
+    return;
+  }
+
+  if (st.view === 'quick') {
+    head.innerHTML = `<button class="l" data-act="back">${backLbl}</button><h2>Quick add</h2><span></span>`;
+    const v = st.vals;
+    const box = (id, k, label, unit, ph) => `<label><span><span class="dot ${k}"></span>${label}</span>
+      <input id="${id}" type="number" inputmode="decimal" min="0" placeholder="${ph}" value="${esc(v[k])}"><small>${unit}</small></label>`;
+    body.innerHTML = `
+      <div class="hint" style="margin-top:4px">Add calories and macros straight to ${ui.date === todayStr() ? "today's" : esc(shortDate(ui.date)) + "'s"} total, without picking a food.</div>
+      <div class="quickgrid">${box('qCal', 'cal', 'Calories', 'kcal', 'auto')}${box('qP', 'p', 'Protein', 'grams', '0')}${box('qC', 'c', 'Carbs', 'grams', '0')}${box('qF', 'f', 'Fat', 'grams', '0')}</div>
+      <div class="form"><div class="row"><input class="wide" id="qNote" type="text" maxlength="80" placeholder="Note (optional), e.g. protein shake" value="${esc(v.note)}"></div></div>
+      <div class="hint">Leave calories blank to work them out from the macros (4 kcal per gram of protein or carbs, 9 per gram of fat).</div>
+      ${mealPicker(st.meal)}
+      <div class="err" id="qErr" hidden></div>
+      <button class="primary" data-act="saveQuick">Add to ${MEAL_NAME[st.meal]}</button>`;
     return;
   }
 
@@ -1561,7 +1589,7 @@ let lastDeleted = null;
 function addEntry(food, qty, meal){
   const day = getDay(ui.date);
   day.entries.push(sanitizeEntry({ id: newId(), name: food.name, place: food.place, serving: food.serving,
-    cal: food.cal, p: food.p, c: food.c, f: food.f, qty, meal, ts: Date.now(), official: food.official !== false }));
+    cal: food.cal, p: food.p, c: food.c, f: food.f, qty, meal, ts: Date.now(), official: food.official !== false, quick: !!food.quick }));
   day.updatedAt = Date.now();
   persist(docIdForDate(ui.date));
 }
@@ -1733,6 +1761,7 @@ document.addEventListener('click', ev => {
   const ds = el.dataset;
 
   if (el.classList.contains('tab')) { setTab(ds.tab); return; }
+  if (el.id === 'quickAdd') { openSheet({ view: 'quick', meal: defaultMeal(), vals: { cal: '', p: '', c: '', f: '', note: '' } }); return; }
   if (el.id === 'fab') { openSheet({ view: 'add', meal: defaultMeal(), filter: defaultFilter(), q: '' }); return; }
   if (el.id === 'prevDay') { ui.date = addDays(ui.date, -1); ui.followToday = false; renderToday(); return; }
   if (el.id === 'nextDay') { if (ui.date < todayStr()) { ui.date = addDays(ui.date, 1); ui.followToday = ui.date === todayStr(); renderToday(); } return; }
@@ -1772,7 +1801,7 @@ document.addEventListener('click', ev => {
     else if (st.view === 'qty') {
       document.querySelectorAll('[data-pickmeal]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.pickmeal === st.meal)));
       const b = document.querySelector('[data-act="saveQty"]'); if (b && !st.editId) b.textContent = 'Add to ' + MEAL_NAME[st.meal];
-    } else { captureForm(); captureAsk(); renderSheet(); }
+    } else { captureForm(); captureAsk(); captureQuick(); renderSheet(); }
     return;
   }
   if (ds.filter) { st.filter = ds.filter; renderSheet(); $('#sheetBody').scrollTop = 0; return; }
@@ -1798,6 +1827,16 @@ document.addEventListener('click', ev => {
   if (ds.food !== undefined) {
     const f = st.results[Number(ds.food)]; if (!f) return;
     pushSheet({ view: 'qty', food: f, qty: 1, meal: st.meal });
+    return;
+  }
+  if (ds.act === 'quick') { pushSheet({ view: 'quick', meal: st.meal, vals: { cal: '', p: '', c: '', f: '', note: '' } }); return; }
+  if (ds.act === 'saveQuick') {
+    captureQuick();
+    const v = st.vals, p = num(v.p), c = num(v.c), f = num(v.f);
+    const cal = String(v.cal).trim() === '' ? p * 4 + c * 4 + f * 9 : num(v.cal);
+    if (!(cal > 0 || p > 0 || c > 0 || f > 0)) { const e = $('#qErr'); e.textContent = 'Enter calories or at least one macro.'; e.hidden = false; return; }
+    addEntry({ name: v.note.trim() || 'Quick add', place: '', serving: '', cal, p, c, f, official: true, quick: true }, 1, st.meal);
+    const meal = st.meal; closeSheet(); renderToday(); toast(`Added ${fmt(cal)} kcal to ${MEAL_NAME[meal]}`);
     return;
   }
   if (ds.act === 'manual') { pushSheet({ view: 'manual', meal: st.meal, vals: { name: st.q || '', serving: '', cal: '', p: '', c: '', f: '', save: true } }); return; }
@@ -1909,6 +1948,11 @@ document.addEventListener('change', ev => {
   }
 });
 
+function captureQuick(){
+  const st = sheetState; if (!st || st.view !== 'quick') return;
+  const g = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+  st.vals = { cal: g('qCal'), p: g('qP'), c: g('qC'), f: g('qF'), note: g('qNote') };
+}
 function captureForm(){
   const st = sheetState; if (!st || st.view !== 'manual') return;
   const g = id => { const el = document.getElementById(id); return el ? el.value : ''; };

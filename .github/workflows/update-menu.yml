@@ -51,6 +51,9 @@ jobs:
   deploy:
     needs: update
     runs-on: ubuntu-latest
+    # Until GitHub Pages is switched on (repo Settings -> Pages -> Source: GitHub Actions), this job can't deploy;
+    # don't let that mark the whole run as failed.
+    continue-on-error: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

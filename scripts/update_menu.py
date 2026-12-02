@@ -38,6 +38,7 @@ MAX_NAME_LEN = 70        # longer "names" are location blurbs, not dishes
 MAX_SERVING_OZ = 40      # a "serving" this big is a whole batch
 SEASON_PREFIX = re.compile(r"^\s*(fall|spring|summer|winter)\s*[-–]\s*", re.I)
 DIET_FLAGS = {"Vegan Option": "VG", "Vegetarian Option": "V", "Halal": "H", "Kosher": "K"}
+CORRECTIONS: list[str] = []   # filled while parsing; printed to the workflow log
 
 
 def fetch(url: str, timeout: int = 30) -> bytes:
@@ -80,8 +81,55 @@ def nice_serving(size: str | None, unit: str | None) -> str:
     return f"{s_txt} {unit or ''}".strip()
 
 
+# Some Berkeley Dining listings leave the meat itself out of the nutrition total
+# (e.g. "Herb Grilled Chicken Breast", 4.1 oz, listed at 15 kcal and 0.1 g protein:
+# only the marinade was counted). For a meat dish whose protein is impossibly low,
+# add the meat back: the amount comes from the dish's ingredient list when it gives
+# one ("Chicken Breast B/S Raw 4 oz"), otherwise 85% of the serving weight, and
+# the nutrition from typical USDA values for the raw meat (per 100 g).
+MEATS = [  # (name pattern, label, kcal, protein g, carbs g, fat g) per 100 g raw
+    (r"chicken\s+thigh", "chicken thigh", 121, 19.7, 0.0, 4.1),
+    (r"chicken", "chicken breast", 120, 22.5, 0.0, 2.6),
+    (r"turkey", "turkey breast", 114, 23.7, 0.0, 1.5),
+    (r"salmon", "salmon", 208, 20.4, 0.0, 13.4),
+    (r"shrimp", "shrimp", 85, 20.1, 0.0, 0.5),
+    (r"\b(cod|tilapia|pollock|halibut|white ?fish|fish)\b", "white fish", 82, 17.8, 0.0, 0.7),
+    (r"\bpork\b", "pork loin", 143, 21.0, 0.0, 5.9),
+    (r"\b(beef|steak|sirloin|tri[- ]?tip|brisket)\b", "lean beef", 176, 20.0, 0.0, 10.0),
+]
+# Dishes where meat is only part of the serving, so low protein per ounce can be real.
+MIXED_DISH = re.compile(r"soup|chowder|chili|stew|salad|sauce|gravy|broth|pasta|rice|noodle|wrap|sandwich|burrito|"
+                        r"taco|pizza|fries|bowl|stir|curry|quesadilla|burger|melt|slider|dumpling|\bbun\b|egg roll|pie|"
+                        r"casserole|hash|scramble|omelet|frittata|dip|spread", re.I)
+MIN_PROTEIN_PER_OZ = 2.0   # plain cooked meat or fish has roughly 5-9 g per oz
+
+
+def correct_missing_meat(name: str, size_oz: float, ingredients: str, kcal: float, prot: float, carb: float, fat: float):
+    """Return (kcal, prot, carb, fat, note) with the meat added back, or None if the listing looks fine."""
+    if size_oz < 2 or MIXED_DISH.search(name) or prot / size_oz >= MIN_PROTEIN_PER_OZ:
+        return None
+    meat = next((m for m in MEATS if re.search(m[0], name, re.I)), None)
+    if not meat:
+        return None
+    pattern, label, m_kcal, m_p, m_c, m_f = meat
+    meat_oz, source = None, "about 85% of the serving weight"
+    for part in ingredients.split(";"):
+        if re.search(pattern, part, re.I):
+            amount = re.search(r"(\d+(?:\.\d+)?)\s*oz\b", part, re.I)
+            if amount:
+                meat_oz, source = float(amount.group(1)), "the amount in its ingredient list"
+            break
+    if not meat_oz or meat_oz > size_oz * 1.2:
+        meat_oz = round(size_oz * 0.85, 1)
+        source = "about 85% of the serving weight"
+    g = meat_oz * 28.3495 / 100
+    note = (f"Berkeley Dining lists {round(kcal)} kcal and {round(prot, 1):g} g protein, which leaves out the {label.split()[0]}. "
+            f"Corrected by adding {meat_oz:g} oz raw {label} ({source}, USDA values).")
+    return kcal + m_kcal * g, prot + m_p * g, carb + m_c * g, fat + m_f * g, note
+
+
 def parse_xml(data: bytes) -> list[dict]:
-    """Return [{loc, meal, start, end, items:[[name, station, serving, kcal, p, c, f, flags], ...]}]."""
+    """Return [{loc, meal, start, end, items:[[name, station, serving, kcal, p, c, f, flags, note?], ...]}]."""
     root = ET.fromstring(data)
     out = []
     for menu in root.iter("menu"):
@@ -114,11 +162,20 @@ def parse_xml(data: bytes) -> list[dict]:
                 continue
             flags = [DIET_FLAGS[d.get("id")] for d in rec.iter("dietaryChoice")
                      if d.get("id") in DIET_FLAGS and (d.text or "").strip().lower() == "yes"]
+            note = ""
+            fixed = correct_missing_meat(name, size if unit == "oz" else 0, rec.findtext("ingredients") or "", kcal, prot, carb, fat)
+            if fixed:
+                kcal, prot, carb, fat, note = fixed
+                flags.append("C")   # "C": corrected here; the note says how
+                CORRECTIONS.append(f"{loc} | {name} | {note}")
             # "?" marks a listing whose macros can't add up to its calories (e.g. sodium typed into carbs).
-            if kcal > 0 and abs(4 * prot + 4 * carb + 9 * fat - kcal) > max(80, 0.6 * kcal):
+            elif kcal > 0 and abs(4 * prot + 4 * carb + 9 * fat - kcal) > max(80, 0.6 * kcal):
                 flags.append("?")
-            items.append([name, station, nice_serving(rec.get("servingSize"), rec.get("servingSizeUnit")),
-                          round(kcal), round(prot, 1), round(carb, 1), round(fat, 1), ",".join(flags)])
+            item = [name, station, nice_serving(rec.get("servingSize"), rec.get("servingSizeUnit")),
+                    round(kcal), round(prot, 1), round(carb, 1), round(fat, 1), ",".join(flags)]
+            if note:
+                item.append(note)
+            items.append(item)
         if items:
             out.append({"loc": loc, "meal": meal, "start": menu.get("mealstarttime") or "",
                         "end": menu.get("mealendtime") or "", "items": items})
@@ -181,6 +238,8 @@ def main() -> int:
         json.dump(menu, fh, ensure_ascii=False, separators=(",", ":"))
     n_items = sum(len(m["items"]) for day in menu["days"].values() for loc in day for m in loc["meals"])
     print(f"wrote {out_path}: {len(menu['days'])} days, {menu['files']} files, {n_items} items")
+    for line in sorted(set(CORRECTIONS)):
+        print("corrected:", line)
     return 0
 
 
