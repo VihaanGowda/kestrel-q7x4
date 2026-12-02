@@ -102,16 +102,23 @@ MIXED_DISH = re.compile(r"soup|chowder|chili|stew|salad|sauce|gravy|broth|pasta|
                         r"taco|pizza|fries|bowl|stir|curry|quesadilla|burger|melt|slider|dumpling|\bbun\b|egg roll|pie|"
                         r"casserole|hash|scramble|omelet|frittata|dip|spread", re.I)
 MIN_PROTEIN_PER_OZ = 2.0   # plain cooked meat or fish has roughly 5-9 g per oz
+# Breaded or fried meat: low protein might be a missing ingredient or just a lot of breading,
+# so these get a "check" note instead of a correction.
+BREADED = re.compile(r"tender|nugget|fried|crispy|breaded|popcorn|katsu|karaage|wing|schnitzel|cutlet|\bstrips?\b", re.I)
 
 
 def correct_missing_meat(name: str, size_oz: float, ingredients: str, kcal: float, prot: float, carb: float, fat: float):
-    """Return (kcal, prot, carb, fat, note) with the meat added back, or None if the listing looks fine."""
+    """Return ("fix", (kcal, prot, carb, fat, note)), ("check", note), or None if the listing looks fine."""
     if size_oz < 2 or MIXED_DISH.search(name) or prot / size_oz >= MIN_PROTEIN_PER_OZ:
         return None
     meat = next((m for m in MEATS if re.search(m[0], name, re.I)), None)
     if not meat:
         return None
     pattern, label, m_kcal, m_p, m_c, m_f = meat
+    kind = label.split()[0]
+    if BREADED.search(name):
+        return "check", (f"Protein looks low for {kind} ({round(prot, 1):g} g in {size_oz:g} oz), so Berkeley Dining's listing may "
+                         f"leave some of the {kind} out. It's breaded, so the app doesn't guess a correction.")
     meat_oz, source = None, "about 85% of the serving weight"
     for part in ingredients.split(";"):
         if re.search(pattern, part, re.I):
@@ -125,7 +132,7 @@ def correct_missing_meat(name: str, size_oz: float, ingredients: str, kcal: floa
     g = meat_oz * 28.3495 / 100
     note = (f"Berkeley Dining lists {round(kcal)} kcal and {round(prot, 1):g} g protein, which leaves out the {label.split()[0]}. "
             f"Corrected by adding {meat_oz:g} oz raw {label} ({source}, USDA values).")
-    return kcal + m_kcal * g, prot + m_p * g, carb + m_c * g, fat + m_f * g, note
+    return "fix", (kcal + m_kcal * g, prot + m_p * g, carb + m_c * g, fat + m_f * g, note)
 
 
 def parse_xml(data: bytes) -> list[dict]:
@@ -163,11 +170,15 @@ def parse_xml(data: bytes) -> list[dict]:
             flags = [DIET_FLAGS[d.get("id")] for d in rec.iter("dietaryChoice")
                      if d.get("id") in DIET_FLAGS and (d.text or "").strip().lower() == "yes"]
             note = ""
-            fixed = correct_missing_meat(name, size if unit == "oz" else 0, rec.findtext("ingredients") or "", kcal, prot, carb, fat)
-            if fixed:
-                kcal, prot, carb, fat, note = fixed
+            verdict = correct_missing_meat(name, size if unit == "oz" else 0, rec.findtext("ingredients") or "", kcal, prot, carb, fat)
+            if verdict and verdict[0] == "fix":
+                kcal, prot, carb, fat, note = verdict[1]
                 flags.append("C")   # "C": corrected here; the note says how
                 CORRECTIONS.append(f"{loc} | {name} | {note}")
+            elif verdict and verdict[0] == "check":
+                note = verdict[1]
+                flags.append("?")
+                CORRECTIONS.append(f"{loc} | {name} | CHECK: {note}")
             # "?" marks a listing whose macros can't add up to its calories (e.g. sodium typed into carbs).
             elif kcal > 0 and abs(4 * prot + 4 * carb + 9 * fat - kcal) > max(80, 0.6 * kcal):
                 flags.append("?")

@@ -42,7 +42,13 @@ jobs:
             echo "No change."
           else
             git commit -m "Menu update $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push
+            # If someone pushed while this ran, put the new menu on top of their commit and try again.
+            for attempt in 1 2 3; do
+              git push && break
+              git fetch origin main
+              git reset --soft origin/main
+              git commit -m "Menu update $(date -u +%Y-%m-%dT%H:%MZ)" || break
+            done
           fi
       - uses: actions/upload-pages-artifact@v4
         with:
