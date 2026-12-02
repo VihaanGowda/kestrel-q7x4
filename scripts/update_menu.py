@@ -30,11 +30,12 @@ MENUS_PAGE = BASE + "/menus/"
 EXPORT_DIR = BASE + "/wp-content/uploads/menus-exportimport/"
 HEADERS = {"User-Agent": "Mozilla/5.0 (bear-macros-menu; personal nutrition tracker)"}
 KNOWN_LOCATIONS = ["Crossroads", "Cafe3", "ClarkKerr", "Foothill"]
-DINING_COMMONS_ORDER = ["Crossroads", "Café 3", "Cafe 3", "Clark Kerr", "Foothill"]
+DINING_COMMONS_ORDER = ["Crossroads", "Café 3", "Cafe 3", "Clark Kerr", "Clark Kerr Campus", "Foothill"]
 TZ = ZoneInfo("America/Los_Angeles")
 DAYS_BACK, DAYS_AHEAD = 1, 5
 MAX_KCAL = 2500          # one serving above this is a whole-batch data entry, not a portion
-MAX_NAME_LEN = 90        # longer "names" are station blurbs, not dishes
+MAX_NAME_LEN = 70        # longer "names" are location blurbs, not dishes
+MAX_SERVING_OZ = 40      # a "serving" this big is a whole batch
 SEASON_PREFIX = re.compile(r"^\s*(fall|spring|summer|winter)\s*[-–]\s*", re.I)
 DIET_FLAGS = {"Vegan Option": "VG", "Vegetarian Option": "V", "Halal": "H", "Kosher": "K"}
 
@@ -98,7 +99,7 @@ def parse_xml(data: bytes) -> list[dict]:
         items, seen = [], set()
         for rec in menu.iter("recipe"):
             name = (rec.get("shortName") or rec.get("description") or "").strip()
-            if not name or len(name) > MAX_NAME_LEN:
+            if not name or len(name) > MAX_NAME_LEN or (name.endswith(".") and len(name.split()) >= 5):
                 continue
             station = (rec.get("category") or "").strip()
             key = (name.lower(), station.lower())
@@ -108,10 +109,14 @@ def parse_xml(data: bytes) -> list[dict]:
             vals = (rec.get("nutrients") or "").split("|")
             pick = lambda i: num(vals[i]) if 0 <= i < len(vals) else 0.0  # noqa: E731
             kcal, fat, carb, prot = pick(i_kcal), pick(i_fat), pick(i_carb), pick(i_prot)
-            if kcal > MAX_KCAL:
+            size, unit = num(rec.get("servingSize")), (rec.get("servingSizeUnit") or "").strip().lower()
+            if kcal > MAX_KCAL or (unit == "oz" and size > MAX_SERVING_OZ):
                 continue
             flags = [DIET_FLAGS[d.get("id")] for d in rec.iter("dietaryChoice")
                      if d.get("id") in DIET_FLAGS and (d.text or "").strip().lower() == "yes"]
+            # "?" marks a listing whose macros can't add up to its calories (e.g. sodium typed into carbs).
+            if kcal > 0 and abs(4 * prot + 4 * carb + 9 * fat - kcal) > max(80, 0.6 * kcal):
+                flags.append("?")
             items.append([name, station, nice_serving(rec.get("servingSize"), rec.get("servingSizeUnit")),
                           round(kcal), round(prot, 1), round(carb, 1), round(fat, 1), ",".join(flags)])
         if items:
